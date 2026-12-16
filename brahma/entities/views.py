@@ -3,8 +3,10 @@ from typing import Any
 from urllib.parse import urlencode
 from django.conf import settings
 from django.db import models
-from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseRedirect
+from django.forms import BaseModelForm
+from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, HttpResponseRedirect
 from django.core.mail import send_mail
+from django.utils.translation import gettext_lazy as _
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.views import generic
@@ -26,12 +28,19 @@ class RegisterView(generic.CreateView):
     template_name = "entities/user_form.html"
     success_url = "/"
 
-    # TODO: def get() -> check invitation id w. regex + inv. obj
     # TODO: def get_success_url() -> if user is_active -> profile page else: message
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        ctxt = super().get_context_data(**kwargs)
+        ctxt['reg_open'] = settings.REGISTRATION_OPEN or self.request.GET.get('iid', None)
+        
+        return ctxt
     
     def get_initial(self) -> dict[str, Any]:
         initials = super().get_initial()
-        initials['email'] = self.request.GET.get('ie', "")
+        inv_email = self.request.GET.get('ie', "")
+        if inv_email:
+            initials['email'] = inv_email
 
         return initials
 
@@ -40,9 +49,10 @@ class RegisterView(generic.CreateView):
             try:
                 inv_obj = Invitation.objects.get(pk=self.request.POST['inv_id'])
                 if inv_obj.invitee:
-                    logger.warning(f"Invitation with ID already used: {form.cleaned_data['inv_id']}")
+                    err_msg = f"Invitation with ID already used: {form.cleaned_data['inv_id']}"
+                    logger.warning(err_msg)
                     form.instance.is_active = False
-                    # TODO: inform user & ask confirmation / reject
+                    form.add_error(None, _(err_msg))
                     
                 else:
                     self.object = form.save()
@@ -50,10 +60,13 @@ class RegisterView(generic.CreateView):
                     inv_obj.save()
 
             except Invitation.DoesNotExist:
-                logger.warning(f"Nonexistent invitation ID: {form.cleaned_data['inv_id']}")
+                err_msg = f"Nonexistent invitation ID: {form.cleaned_data['inv_id']}"
+                logger.warning(err_msg)
                 form.instance.is_active = False
-                
-                # TODO: form.add_error() + inform user
+                form.add_error(None, _(err_msg))
+
+        elif not settings.REGISTRATION_OPEN:
+            return HttpResponseForbidden(_('Registration is only available with a valid invitation at the moment.'))
 
         if not self.object:
             self.object = form.save()
@@ -68,7 +81,6 @@ class ConfirmEmailView(generic.TemplateView):
 class SendInvitationView(LoginRequiredMixin, generic.CreateView):
     model = Invitation
     fields = ["email"]
-    success_url = "/" # reverse('profile')
 
     def form_valid(self, form):
         form.instance.sender = self.request.user
@@ -147,13 +159,23 @@ class ProfileView(LoginRequiredMixin, generic.UpdateView):
 
 
 class CommunityUpdateView(LoginRequiredMixin, generic.UpdateView):
+    model = Community
     form_class = CommunityForm
     template_name = "entities/community_form.html"
 
-    def get_success_url(self) -> str:
-        comm_obj = self.get_form().instance
-        CommunityMembership.objects.create(community=comm_obj, member=self.request.user, membership_type="admin")
+    # def post(self, request: HttpRequest, *args: str, **kwargs: Any) -> HttpResponse:
+    # TODO: return forbidden if user not admin
+    #     if self.request.user not in self.object.get_admins():
+        # return super().post(request, *args, **kwargs)
         
-        return reverse('community', args=[comm_obj.slug])
+    # def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+    #     ctxt = super().get_context_data(**kwargs)
+        
+    #     return ctxt 
+    
+    def get_success_url(self) -> str:
+
+        return reverse('community', args=[self.object.slug])
+
         
 
